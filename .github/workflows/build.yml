@@ -36,7 +36,7 @@ jobs:
         shell: bash
         run: cp src-tauri/target/release/instad.exe dist/instad.exe
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: instad-windows
           path: |
@@ -73,7 +73,7 @@ jobs:
           cp src-tauri/target/release/instad dist/instad-linux-x86_64
           chmod +x dist/instad-linux-x86_64
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: instad-linux
           path: dist/instad-linux-x86_64
