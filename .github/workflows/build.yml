@@ -1,0 +1,97 @@
+name: Build Releases
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test --release
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: Build installer (Inno Setup)
+        run: iscc setup.iss
+
+      - name: Collect files
+        shell: bash
+        run: cp src-tauri/target/release/instad.exe dist/instad.exe
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instad-windows
+          path: |
+            dist/Instad-Setup-x64.exe
+            dist/instad.exe
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Test
+        working-directory: src-tauri
+        run: cargo test --release
+
+      - name: Build
+        working-directory: src-tauri
+        run: cargo build --release
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp src-tauri/target/release/instad dist/instad-linux-x86_64
+          chmod +x dist/instad-linux-x86_64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: instad-linux
+          path: dist/instad-linux-x86_64
+
+  release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/Instad-Setup-x64.exe
+            out/instad.exe
+            out/instad-linux-x86_64
+          generate_release_notes: true

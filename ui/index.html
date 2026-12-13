@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Instad</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app" id="app">
+  <div class="orbs" aria-hidden="true"><i></i><i></i><i></i></div>
+
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <img src="icon.png" alt="" width="22" height="22" draggable="false">
+      <span data-tauri-drag-region>Instad</span>
+    </div>
+    <div class="spacer" data-tauri-drag-region></div>
+    <div class="pill" id="busyPill" hidden><span class="dot"></span><span id="busyText"></span></div>
+    <div class="winbtns">
+      <button id="wMin" aria-label="Minimize" title="Minimize"><svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg></button>
+      <button id="wMax" aria-label="Maximize" title="Maximize"><svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1.4"/></svg></button>
+      <button id="wClose" class="close" aria-label="Close" title="Close"><svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
+    </div>
+  </header>
+
+  <nav class="tabs glass" id="tabs" role="tablist">
+    <span class="thumb" id="thumb"></span>
+    <button role="tab" data-tab="downloads" class="on">Downloads</button>
+    <button role="tab" data-tab="activity">Activity</button>
+    <button role="tab" data-tab="settings">Settings</button>
+  </nav>
+
+  <main>
+    <!-- DOWNLOADS -->
+    <section class="view on" id="v-downloads">
+      <div class="head">
+        <div>
+          <h1>Downloads</h1>
+          <p class="sub">Paste a link. Instad grabs video, audio and playlists from any site yt-dlp supports.</p>
+        </div>
+        <button class="btn primary" id="addBtn"><svg viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></svg>Add download</button>
+      </div>
+      <div id="banners"></div>
+      <div class="queue" id="queue"></div>
+      <div class="empty glass" id="empty">
+        <div class="glyph"><svg viewBox="0 0 24 24"><path d="M12 4v10m0 0l-4-4m4 4l4-4M5 19h14"/></svg></div>
+        <h2>Nothing here yet</h2>
+        <p>Press <kbd>Ctrl</kbd> + <kbd>V</kbd> with a link copied, or hit <b>Add download</b>.</p>
+      </div>
+    </section>
+
+    <!-- ACTIVITY -->
+    <section class="view" id="v-activity">
+      <div class="head">
+        <div><h1>Activity</h1><p class="sub">Everything yt-dlp says, as it happens.</p></div>
+        <div class="row">
+          <button class="btn" id="copyLog">Copy</button>
+          <button class="btn" id="clearLog">Clear</button>
+        </div>
+      </div>
+      <pre class="log glass" id="log" tabindex="0"></pre>
+    </section>
+
+    <!-- SETTINGS -->
+    <section class="view" id="v-settings">
+      <div class="head"><div><h1>Settings</h1><p class="sub">Changes save by themselves.</p></div></div>
+      <div class="scroll">
+        <div class="group glass">
+          <h3>Appearance</h3>
+          <div class="field"><label>Theme</label>
+            <div class="seg" id="themeSeg">
+              <button data-v="dark">Dark</button><button data-v="light">Light</button><button data-v="mono">Black &amp; White</button><button data-v="system">System</button>
+            </div>
+          </div>
+          <div class="field"><label for="glass">Glass</label>
+            <div class="slider"><span>Clear</span><input type="range" id="glass" min="0" max="100" value="55"><span>Frosted</span></div>
+          </div>
+        </div>
+
+        <div class="group glass">
+          <h3>yt-dlp</h3>
+          <div class="field"><label>Version</label>
+            <div class="toolrow">
+              <div><b id="ytVer">...</b><div class="hint" id="ytMsg"></div></div>
+              <button class="btn primary" id="updBtn">Check for updates</button>
+            </div>
+          </div>
+          <div class="bar" id="updBar" hidden><i></i></div>
+          <div class="field"><label>Auto-update</label>
+            <label class="switch"><input type="checkbox" id="autoUpdate"><span></span><em>Check once a day when Instad opens</em></label>
+          </div>
+          <div class="field"><label for="ytPath">Custom path</label>
+            <input class="input" id="ytPath" placeholder="Leave empty to let Instad manage yt-dlp" spellcheck="false">
+          </div>
+        </div>
+
+        <div class="group glass">
+          <h3>Built-in tools</h3>
+          <p class="hint" style="margin:0 0 6px">Instad downloads these itself. Nothing else to install.</p>
+          <div class="field"><label>ffmpeg</label>
+            <div class="toolrow"><div><b id="ffName">...</b><div class="hint" id="ffMsg"></div></div><button class="btn sm" id="ffBtn">Download</button></div>
+          </div>
+          <div class="bar" id="ffBar" hidden><i></i></div>
+          <div class="field"><label>Deno</label>
+            <div class="toolrow"><div><b id="dnName">...</b><div class="hint" id="dnMsg"></div></div><button class="btn sm" id="dnBtn">Download</button></div>
+          </div>
+          <div class="bar" id="dnBar" hidden><i></i></div>
+        </div>
+
+        <div class="group glass">
+          <h3>Downloads</h3>
+          <div class="field"><label for="setDir">Save folder</label>
+            <div class="row grow"><input class="input" id="setDir" spellcheck="false"><button class="btn" id="setBrowse">Browse</button></div>
+          </div>
+          <div class="field"><label for="setPattern">Filename pattern</label>
+            <input class="input mono" id="setPattern" spellcheck="false">
+          </div>
+          <div class="field"><label for="setParallel">At the same time</label>
+            <div class="stepper"><button id="parDown" aria-label="Fewer">−</button><output id="setParallel">3</output><button id="parUp" aria-label="More">+</button></div>
+          </div>
+          <div class="field"><label for="setSpeed">Speed limit</label>
+            <div class="row"><input class="input narrow" id="setSpeed" inputmode="decimal" placeholder="none"><span class="hint">Mbps</span></div>
+          </div>
+          <div class="field"><label>Existing files</label>
+            <label class="switch"><input type="checkbox" id="setSkip"><span></span><em>Skip if the file already exists</em></label>
+          </div>
+        </div>
+
+        <div class="group glass">
+          <h3>Cookies <button class="info" id="cookieInfo" title="How to export cookies">i</button></h3>
+          <p class="hint" style="margin:0 0 10px">For age-restricted, private or signed-in videos. Paste a Netscape <code>cookies.txt</code> export or a raw <code>Cookie:</code> header. Stored on this computer only.</p>
+          <textarea class="input mono" id="cookies" rows="5" spellcheck="false" placeholder="# Netscape HTTP Cookie File&#10;or&#10;Cookie: name=value; name2=value2"></textarea>
+        </div>
+
+        <div class="about"><span id="aboutVer"></span> · <a href="#" id="repoLink">GitHub</a> · Respect copyright and site terms.</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ADD DIALOG -->
+  <div class="scrim" id="scrim" hidden>
+    <form class="sheet glass" id="sheet" autocomplete="off">
+      <h2>Add download</h2>
+      <label class="lbl" for="urls">Links <span class="hint">one per line</span></label>
+      <textarea class="input" id="urls" rows="4" spellcheck="false" placeholder="https://..."></textarea>
+      <div class="two">
+        <div>
+          <label class="lbl" for="preset">Format</label>
+          <div class="selectwrap"><select class="input" id="preset"></select></div>
+        </div>
+        <div>
+          <label class="lbl" for="dir">Save folder</label>
+          <div class="row grow"><input class="input" id="dir" spellcheck="false"><button type="button" class="btn" id="browse">Browse</button></div>
+        </div>
+      </div>
+      <div class="checks">
+        <label class="switch"><input type="checkbox" id="playlist"><span></span><em>Download whole playlist</em></label>
+        <label class="switch"><input type="checkbox" id="thumb2"><span></span><em>Save thumbnail</em></label>
+      </div>
+      <details>
+        <summary>Advanced</summary>
+        <label class="lbl" for="pattern">Filename pattern</label>
+        <input class="input mono" id="pattern" spellcheck="false">
+      </details>
+      <div class="err" id="sheetErr" hidden></div>
+      <div class="actions">
+        <button type="button" class="btn" id="cancelSheet">Cancel</button>
+        <button type="submit" class="btn primary" id="goBtn">Download</button>
+      </div>
+    </form>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>
