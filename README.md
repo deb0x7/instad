@@ -13,10 +13,9 @@
 
 ## Features
 
-- Native Rust backend (Tauri 2). Opens in a blink, small memory use, no Python runtime
-- Queue many links, run several at once, cancel any time (kills ffmpeg too)
-- Playlists, quality presets (2160p down to 144p, MP3, original audio), speed limit, skip existing files
-- Paste a link anywhere in the window to start a download
+- Native Rust backend (Tauri 2). 
+- Queue many links, run several at once.
+- Playlists, quality presets, speed limit, skip existing files
 - Cookies for age-restricted, private videos: Netscape `cookies.txt` or a raw `Cookie:` header
 - A simple ui
 
@@ -31,13 +30,16 @@ If a tool is already on your PATH, Instad uses that and skips the download. Sett
 ## Screenshots
 
 <p align="center">
-  <img src="images/1.png" width="60%" alt="Screenshot 1" />
-  <img src="images/2.png" width="60%" alt="Screenshot 2" />
-  <img src="images/3.png" width="60%" alt="Screenshot 3" />
-  <img src="images/4.png" width="60%" alt="Screenshot 4" />
-  <img src="images/5.png" width="60%" alt="Screenshot 5" />
+  <img src="images/1.png" width="49%" alt="Screenshot 1" />
+  <img src="images/2.png" width="49%" alt="Screenshot 2" />
 </p>
-
+<p align="center">
+  <img src="images/3.png" width="49%" alt="Screenshot 3" />
+  <img src="images/4.png" width="49%" alt="Screenshot 4" />
+</p>
+<p align="center">
+  <img src="images/5.png" width="49%" alt="Screenshot 5" />
+</p>
 ---
 
 ## Cookies
@@ -63,8 +65,6 @@ Use a browser extension to export cookies in Netscape format, then paste the con
 > [!TIP]
 > Export cookies again if a download starts failing with an authentication or age-restriction error — cookies expire or get invalidated after logout.
 
-> [!WARNING]
-> Cookies grant access to your signed-in session. Don't share your `cookies.txt` or paste it into untrusted apps.
 
 ---
 
