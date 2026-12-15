@@ -1,5 +1,3 @@
-//! Paths and persisted settings.
-
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
@@ -7,7 +5,7 @@ use std::path::PathBuf;
 pub const APP_NAME: &str = "Instad";
 pub const DEFAULT_PATTERN: &str = "%(extractor)s/%(title).180s [%(id)s].%(ext)s";
 
-
+/// Changing this path orphans the settings and cookies that earlier versions saved.
 pub fn data_dir() -> PathBuf {
     #[cfg(windows)]
     let base = std::env::var_os("APPDATA")
@@ -44,8 +42,10 @@ fn settings_path() -> PathBuf {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Settings {
-    pub theme: String,
+    /// 0.0 is clear glass, 1.0 is fully frosted.
     pub glass: f32,
+    /// Size of the highlight that follows the pointer, 0 to 100. 0 turns the highlight off.
+    pub glow: u32,
     pub save_dir: String,
     pub filename_pattern: String,
     pub format_preset: String,
@@ -55,15 +55,17 @@ pub struct Settings {
     pub speed_limit_mbps: String,
     pub max_parallel: u32,
     pub auto_update: bool,
+    /// An empty string means: use the yt-dlp copy that Instad manages.
     pub ytdlp_path: String,
+    /// Unix time in seconds.
     pub last_update_check: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            theme: "dark".into(),
             glass: 0.55,
+            glow: 40,
             save_dir: home_dir().join("Downloads").to_string_lossy().into_owned(),
             filename_pattern: DEFAULT_PATTERN.into(),
             format_preset: "Best Quality Video".into(),
@@ -98,10 +100,8 @@ impl Settings {
 
     pub fn sanitized(mut self) -> Self {
         self.glass = self.glass.clamp(0.0, 1.0);
+        self.glow = self.glow.min(100);
         self.max_parallel = self.max_parallel.clamp(1, 8);
-        if !matches!(self.theme.as_str(), "dark" | "light" | "mono" | "system") {
-            self.theme = "dark".into();
-        }
         if self.filename_pattern.trim().is_empty() {
             self.filename_pattern = DEFAULT_PATTERN.into();
         }
@@ -134,16 +134,15 @@ mod tests {
 
     #[test]
     fn sanitize_clamps() {
-        let s = Settings { glass: 9.0, max_parallel: 0, theme: "x".into(), ..Default::default() }.sanitized();
+        let s = Settings { glass: 9.0, max_parallel: 0, ..Default::default() }.sanitized();
         assert_eq!(s.glass, 1.0);
         assert_eq!(s.max_parallel, 1);
-        assert_eq!(s.theme, "dark");
     }
 
     #[test]
     fn partial_json_uses_defaults() {
-        let s: Settings = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
-        assert_eq!(s.theme, "light");
+        let s: Settings = serde_json::from_str(r#"{"theme":"light","glass":0.2}"#).unwrap();
+        assert_eq!(s.glass, 0.2);
         assert_eq!(s.max_parallel, 3);
     }
 }

@@ -1,11 +1,8 @@
-# Rust
 src-tauri/target/
 src-tauri/gen/
 
-# Installer output
 dist/
 
-# OS / editor
 .DS_Store
 Thumbs.db
 .vscode/

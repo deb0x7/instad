@@ -37,11 +37,10 @@ Name: "{group}\Instad"; Filename: "{app}\instad.exe"
 Name: "{autodesktop}\Instad"; Filename: "{app}\instad.exe"; Tasks: desktopicon
 
 [UninstallDelete]
-; the downloaded yt-dlp / ffmpeg / Deno (settings and cookies are kept)
+; The app downloads these tools after install. Settings and cookies are outside this folder, so they stay.
 Type: filesandordirs; Name: "{userappdata}\Instad\bin"
 
 [Run]
-; ffmpeg, Deno and yt-dlp are downloaded by the app itself the first time it starts.
 Filename: "{app}\instad.exe"; Description: "{cm:LaunchProgram,Instad}"; Flags: nowait postinstall skipifsilent
 
 [Code]

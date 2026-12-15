@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -32,7 +32,6 @@
   </nav>
 
   <main>
-    <!-- DOWNLOADS -->
     <section class="view on" id="v-downloads">
       <div class="head">
         <div>
@@ -50,7 +49,6 @@
       </div>
     </section>
 
-    <!-- ACTIVITY -->
     <section class="view" id="v-activity">
       <div class="head">
         <div><h1>Activity</h1><p class="sub">Everything yt-dlp says, as it happens.</p></div>
@@ -62,50 +60,43 @@
       <pre class="log glass" id="log" tabindex="0"></pre>
     </section>
 
-    <!-- SETTINGS -->
     <section class="view" id="v-settings">
       <div class="head"><div><h1>Settings</h1><p class="sub">Changes save by themselves.</p></div></div>
       <div class="scroll">
         <div class="group glass">
           <h3>Appearance</h3>
-          <div class="field"><label>Theme</label>
-            <div class="seg" id="themeSeg">
-              <button data-v="dark">Dark</button><button data-v="light">Light</button><button data-v="mono">Black &amp; White</button><button data-v="system">System</button>
-            </div>
-          </div>
           <div class="field"><label for="glass">Glass</label>
             <div class="slider"><span>Clear</span><input type="range" id="glass" min="0" max="100" value="55"><span>Frosted</span></div>
           </div>
+          <div class="field"><label for="glow">Cursor glow</label>
+            <div class="slider"><span>Off</span><input type="range" id="glow" min="0" max="100" value="40"><span>Large</span></div>
+          </div>
         </div>
 
         <div class="group glass">
-          <h3>yt-dlp</h3>
-          <div class="field"><label>Version</label>
-            <div class="toolrow">
-              <div><b id="ytVer">...</b><div class="hint" id="ytMsg"></div></div>
-              <button class="btn primary" id="updBtn">Check for updates</button>
-            </div>
+          <h3>Updates &amp; tools</h3>
+          <div class="field"><label>Auto-update</label>
+            <label class="switch"><input type="checkbox" id="autoUpdate"><span></span><em>Keep yt-dlp, Deno and ffmpeg up to date</em></label>
+          </div>
+          <div class="field"><label>yt-dlp</label>
+            <div class="toolrow"><div><b id="ytVer">...</b><div class="hint" id="ytMsg"></div></div><button class="btn sm" id="updBtn">Check for updates</button></div>
           </div>
           <div class="bar" id="updBar" hidden><i></i></div>
-          <div class="field"><label>Auto-update</label>
-            <label class="switch"><input type="checkbox" id="autoUpdate"><span></span><em>Check once a day when Instad opens</em></label>
-          </div>
-          <div class="field"><label for="ytPath">Custom path</label>
-            <input class="input" id="ytPath" placeholder="Leave empty to let Instad manage yt-dlp" spellcheck="false">
-          </div>
-        </div>
-
-        <div class="group glass">
-          <h3>Built-in tools</h3>
-          <p class="hint" style="margin:0 0 6px">Instad downloads these itself. Nothing else to install.</p>
-          <div class="field"><label>ffmpeg</label>
-            <div class="toolrow"><div><b id="ffName">...</b><div class="hint" id="ffMsg"></div></div><button class="btn sm" id="ffBtn">Download</button></div>
-          </div>
-          <div class="bar" id="ffBar" hidden><i></i></div>
           <div class="field"><label>Deno</label>
-            <div class="toolrow"><div><b id="dnName">...</b><div class="hint" id="dnMsg"></div></div><button class="btn sm" id="dnBtn">Download</button></div>
+            <div class="toolrow"><div><b id="dnName">...</b><div class="hint" id="dnMsg"></div></div><button class="btn sm" id="dnBtn">Check for updates</button></div>
           </div>
           <div class="bar" id="dnBar" hidden><i></i></div>
+          <div class="field"><label>ffmpeg</label>
+            <div class="toolrow"><div><b id="ffName">...</b><div class="hint" id="ffMsg"></div></div><button class="btn sm" id="ffBtn">Check for updates</button></div>
+          </div>
+          <div class="bar" id="ffBar" hidden><i></i></div>
+          <p class="hint note">Auto-update only touches copies Instad downloaded. A tool found on your PATH is used as is. ffmpeg is large, so it is auto-updated at most every two weeks.</p>
+          <details>
+            <summary>Advanced</summary>
+            <div class="field"><label for="ytPath">yt-dlp path</label>
+              <input class="input" id="ytPath" placeholder="Leave empty to let Instad manage yt-dlp" spellcheck="false">
+            </div>
+          </details>
         </div>
 
         <div class="group glass">
@@ -138,7 +129,6 @@
     </section>
   </main>
 
-  <!-- ADD DIALOG -->
   <div class="scrim" id="scrim" hidden>
     <form class="sheet glass" id="sheet" autocomplete="off">
       <h2>Add download</h2>

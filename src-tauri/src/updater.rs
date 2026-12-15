@@ -1,3 +1,6 @@
+//! yt-dlp is kept outside the Instad exe so it can be replaced while Instad stays installed.
+//! Every download is checked against the SHA-256 list published with its release.
+
 use crate::config::bin_dir;
 use crate::ytdlp::managed_ytdlp_path;
 use crate::util::quiet;
@@ -18,7 +21,6 @@ fn dl_base() -> String {
     std::env::var("INSTAD_RELEASE_BASE").unwrap_or_else(|_| DEFAULT_DL.into())
 }
 
-/// Release asset for this OS / CPU.
 pub fn asset_name() -> &'static str {
     if cfg!(target_os = "windows") {
         if cfg!(target_arch = "aarch64") { "yt-dlp_arm64.exe" } else { "yt-dlp.exe" }
@@ -69,7 +71,8 @@ fn parts(v: &str) -> Vec<u64> {
     v.split('.').map(|p| p.trim().parse().unwrap_or(0)).collect()
 }
 
-/// True if `candidate` is a newer yt-dlp release than `current`.
+/// yt-dlp versions are dates such as 2026.07.04, optionally followed by a build number. They compare
+/// as numeric parts, and the shorter version is padded with zeros.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
     let (mut a, mut b) = (parts(candidate), parts(current));
     let n = a.len().max(b.len());
@@ -116,6 +119,7 @@ fn expected_hash(tag: &str, asset: &str) -> Result<String, String> {
         .ok_or_else(|| format!("No checksum listed for {asset}"))
 }
 
+/// A running exe can be renamed on Windows but not overwritten, so the old file is moved aside first.
 pub fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
     let old = target.with_extension("old");
     if target.exists() {
@@ -123,14 +127,13 @@ pub fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
         fs::rename(target, &old).map_err(|e| format!("Cannot replace {}: {e}", target.display()))?;
     }
     if let Err(e) = fs::rename(staged, target) {
-        let _ = fs::rename(&old, target); // roll back
+        let _ = fs::rename(&old, target);
         return Err(format!("Cannot install {}: {e}", target.display()));
     }
     let _ = fs::remove_file(&old);
     Ok(())
 }
 
-/// Download release `tag`, verify it, then swap it in. 
 pub fn install(tag: &str, progress: &dyn Fn(f64)) -> Result<PathBuf, String> {
     let asset = asset_name();
     let dir = bin_dir();
@@ -166,7 +169,7 @@ pub fn install(tag: &str, progress: &dyn Fn(f64)) -> Result<PathBuf, String> {
     Ok(target)
 }
 
-/// Remove leftovers from interrupted installs.
+/// Removes files that an interrupted install or update left behind.
 pub fn cleanup() {
     if let Ok(rd) = fs::read_dir(bin_dir()) {
         for e in rd.flatten() {
@@ -189,6 +192,8 @@ mod tests {
         assert!(is_newer("2026.07.04.123456", "2026.07.04"));
     }
 
+    /// Run with --ignored against a local server that serves api/latest.json and dl/<tag>/...
+    /// Set INSTAD_API_URL and INSTAD_RELEASE_BASE to point at it.
     #[test]
     #[ignore]
     fn live_install() {

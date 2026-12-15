@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use util::now_secs;
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
 use tools::Helper;
 use ytdlp::{DownloadConfig, JobCtl, JobUpdate, RunOpts};
@@ -22,10 +23,10 @@ const UPDATE_EVERY_SECS: u64 = 24 * 3600;
 
 #[derive(Serialize, Clone, Default)]
 struct ToolInfo {
-    /// missing | installing | ready | updating | error
+    /// One of "missing", "installing", "ready", "updating" or "error".
     state: String,
     version: Option<String>,
-    /// managed | system | custom
+    /// "managed", "system" or "custom".
     source: Option<String>,
     message: String,
     progress: Option<f64>,
@@ -33,14 +34,15 @@ struct ToolInfo {
 
 #[derive(Serialize, Clone, Default)]
 struct HelperInfo {
-    /// missing | installing | ready | error
+    /// One of "missing", "installing", "checking", "ready" or "error".
     state: String,
     message: String,
     progress: Option<f64>,
-    /// managed | system
+    /// "managed" or "system".
     source: Option<String>,
-    /// can Instad download it on this OS?
+    /// False when no official build exists for this system, for example ffmpeg on macOS.
     can_install: bool,
+    version: Option<String>,
 }
 
 #[derive(Serialize, Clone)]
@@ -50,21 +52,32 @@ struct HelperEvent {
     info: HelperInfo,
 }
 
-fn helper_snapshot(h: Helper) -> HelperInfo {
+/// Reading the version starts the tool, which costs a process launch. Startup passes
+/// `with_version = false`, and the first setup pass fills the version in.
+fn helper_snapshot(h: Helper, with_version: bool, note: &str) -> HelperInfo {
     match tools::locate(h) {
-        Some((_, src)) => HelperInfo {
-            state: "ready".into(),
-            message: if src == "managed" { "Bundled by Instad".into() } else { "Using the copy on your PATH".into() },
-            source: Some(src.into()),
-            can_install: tools::supported(h),
-            progress: None,
-        },
+        Some((_, src)) => {
+            let base = if src == "managed" {
+                "Downloaded by Instad"
+            } else {
+                "Using the copy on your PATH. Update it with your package manager."
+            };
+            HelperInfo {
+                state: "ready".into(),
+                message: if note.is_empty() { base.into() } else { format!("{base} · {note}") },
+                source: Some(src.into()),
+                can_install: tools::supported(h),
+                progress: None,
+                version: if with_version { tools::version(h) } else { None },
+            }
+        }
         None => HelperInfo {
             state: "missing".into(),
             message: if tools::supported(h) { "Not installed".into() } else { format!("Install {} yourself and restart Instad", h.name()) },
             source: None,
             can_install: tools::supported(h),
             progress: None,
+            version: None,
         },
     }
 }
@@ -75,12 +88,10 @@ struct AppState {
     jobs: Mutex<HashMap<u64, Arc<JobCtl>>>,
     next_id: AtomicU64,
     tool: Mutex<ToolInfo>,
+    /// A download holds the read side for its whole run. An install or update takes the write
+    /// side, so it waits for running downloads and new downloads wait while a tool is replaced.
     setup: RwLock<()>,
     running: (Mutex<u32>, Condvar),
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn set_tool(app: &AppHandle, f: impl FnOnce(&mut ToolInfo)) {
@@ -97,24 +108,71 @@ fn set_helper(app: &AppHandle, h: Helper, f: impl FnOnce(&mut HelperInfo)) {
     let st = app.state::<AppState>();
     let info = {
         let mut map = st.helpers.lock().unwrap();
-        let entry = map.entry(h.name()).or_insert_with(|| helper_snapshot(h));
+        let entry = map.entry(h.name()).or_insert_with(|| helper_snapshot(h, false, ""));
         f(entry);
         entry.clone()
     };
     let _ = app.emit("helper", HelperEvent { name: h.name(), info });
 }
 
-/// Download ffmpeg / Deno when missing (or when `force`).
-fn setup_helper(app: &AppHandle, h: Helper, force: bool) {
-    if !force && tools::locate(h).is_some() {
-        set_helper(app, h, |i| *i = helper_snapshot(h));
-        return;
-    }
-    if !tools::supported(h) {
-        set_helper(app, h, |i| *i = helper_snapshot(h));
-        return;
-    }
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    /// Runs at app start. Installs a missing tool and, when auto-update is on, checks for a newer one once a day.
+    Startup,
+    /// Runs when the user presses a Check for updates button.
+    Manual,
+}
+
+const HELPER_CHECK_EVERY: u64 = 24 * 3600;
+/// The latest ffmpeg build changes often and is a large download, so auto-update leaves a
+/// recent copy alone for this long.
+const FFMPEG_MIN_AGE: u64 = 14 * 24 * 3600;
+
+/// Installs, checks or updates ffmpeg or Deno. Callers must hold the write side of the `setup` lock.
+fn setup_helper(app: &AppHandle, h: Helper, mode: Mode) {
     let name = h.name();
+    let snap = |note: &str| set_helper(app, h, |i| *i = helper_snapshot(h, true, note));
+
+    if !tools::supported(h) && tools::locate(h).is_none() {
+        return snap("");
+    }
+    match tools::locate(h) {
+        // A copy from PATH belongs to the user or a package manager, so Instad never replaces it.
+        Some((_, "system")) => return snap(""),
+        Some(_) => {
+            tools::stamp_if_missing(h);
+            let meta = tools::meta(h).unwrap_or_default();
+            let auto = app.state::<AppState>().settings.lock().unwrap().auto_update;
+            if mode == Mode::Startup && (!auto || now_secs().saturating_sub(meta.checked_at) < HELPER_CHECK_EVERY) {
+                return snap("");
+            }
+            set_helper(app, h, |i| {
+                i.state = "checking".into();
+                i.message = "Checking for updates...".into();
+                i.progress = None;
+            });
+            match tools::check(h) {
+                Ok(tools::Latest::Same) => {
+                    tools::touch_checked(h);
+                    return snap("Up to date");
+                }
+                Ok(tools::Latest::Unknown) => return snap("Could not check for updates"),
+                Err(e) => {
+                    log(app, format!("Warning: {name} update check failed: {e}"));
+                    return snap("Update check failed");
+                }
+                Ok(tools::Latest::Newer) => {
+                    let young = now_secs().saturating_sub(meta.installed_at) < FFMPEG_MIN_AGE;
+                    if mode == Mode::Startup && h == Helper::Ffmpeg && young {
+                        tools::touch_checked(h);
+                        return snap("");
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+
     log(app, format!("Downloading {name}..."));
     set_helper(app, h, |i| {
         *i = HelperInfo { state: "installing".into(), message: format!("Downloading {name}..."), can_install: true, ..Default::default() }
@@ -134,8 +192,8 @@ fn setup_helper(app: &AppHandle, h: Helper, force: bool) {
     );
     match res {
         Ok(_) => {
-            log(app, format!("{name} installed."));
-            set_helper(app, h, |i| *i = helper_snapshot(h));
+            log(app, format!("{name} is up to date."));
+            snap("Up to date");
         }
         Err(e) => {
             log(app, format!("Error: could not set up {name}: {e}"));
@@ -150,9 +208,7 @@ fn log(app: &AppHandle, line: impl Into<String>) {
     let _ = app.emit("log", line.into());
 }
 
-// yt-dlp setup
-
-/// Install if missing, or update when due. Caller must hold the `setup` write lock.
+/// Installs yt-dlp when it is missing and updates it when due. Callers must hold the write side of the `setup` lock.
 fn setup_ytdlp(app: &AppHandle, manual: bool) {
     let st = app.state::<AppState>();
     let settings = st.settings.lock().unwrap().clone();
@@ -174,7 +230,7 @@ fn setup_ytdlp(app: &AppHandle, manual: bool) {
     let managed_current = matches!(&resolved, Some((_, "managed")));
     if let Some((p, src)) = &resolved {
         if !managed_current {
-            // custom or system copy: use it, but still try to get a managed one below
+            // A system copy works right away, so show it as ready while the download of a managed copy continues below.
             ready(app, p, src, format!("Using {src} yt-dlp"));
         } else {
             ready(app, p, src, "Ready".into());
@@ -276,14 +332,12 @@ fn spawn_setup(app: &AppHandle, manual: bool) {
         updater::cleanup();
         setup_ytdlp(&app, manual);
         if !manual {
-            setup_helper(&app, Helper::Deno, false);
-            setup_helper(&app, Helper::Ffmpeg, false);
+            setup_helper(&app, Helper::Deno, Mode::Startup);
+            setup_helper(&app, Helper::Ffmpeg, Mode::Startup);
         }
         drop(guard);
     });
 }
-
-// downloads
 
 fn spawn_job(app: &AppHandle, id: u64, cfg: DownloadConfig, ctl: Arc<JobCtl>) {
     let app = app.clone();
@@ -295,7 +349,7 @@ fn spawn_job(app: &AppHandle, id: u64, cfg: DownloadConfig, ctl: Arc<JobCtl>) {
         let say = |m: String| log(&app, m);
         let status = |s: &str| emit(JobUpdate { id, status: Some(s.into()), ..Default::default() });
 
-        // wait for a free slot
+        // Jobs beyond `max_parallel` wait here. The limit is read again on every wake-up, so changing it also applies to queued jobs.
         {
             let (lock, cv) = &st.running;
             let mut n = lock.lock().unwrap();
@@ -317,7 +371,7 @@ fn spawn_job(app: &AppHandle, id: u64, cfg: DownloadConfig, ctl: Arc<JobCtl>) {
 
         status("Preparing");
         let outcome = (|| -> Result<Option<String>, String> {
-            // blocks while yt-dlp is being installed or updated
+            // Taking the read lock waits for any running yt-dlp install or update to finish.
             let _read = st.setup.read().unwrap();
             if ctl.cancel.load(Ordering::SeqCst) {
                 return Err("Cancelled".into());
@@ -336,6 +390,7 @@ fn spawn_job(app: &AppHandle, id: u64, cfg: DownloadConfig, ctl: Arc<JobCtl>) {
             };
             let mut temp_cookie: Option<PathBuf> = None;
             if ytdlp::looks_like_netscape(&cookies) {
+                // yt-dlp writes refreshed cookies back to the file it reads, so it gets a temporary copy and the saved text stays unchanged.
                 let p = std::env::temp_dir().join(format!("instad-{}-{id}.cookies.txt", std::process::id()));
                 std::fs::write(&p, format!("{}\n", cookies.trim())).map_err(|e| e.to_string())?;
                 say("Using saved cookies.txt data.".into());
@@ -386,8 +441,6 @@ fn spawn_job(app: &AppHandle, id: u64, cfg: DownloadConfig, ctl: Arc<JobCtl>) {
         cv.notify_all();
     });
 }
-
-// commands
 
 #[derive(Serialize)]
 struct StateDto {
@@ -465,7 +518,7 @@ fn install_helper(app: AppHandle, name: String) {
             set_helper(&app, h, |i| i.message = "Downloads are running. Try again when they finish.".into());
             return;
         };
-        setup_helper(&app, h, true);
+        setup_helper(&app, h, Mode::Manual);
     });
 }
 
@@ -485,7 +538,6 @@ fn launch(program: &str, args: &[&str]) {
     let _ = util::quiet(&mut cmd).spawn();
 }
 
-/// Show a file in its folder, or open a folder.
 #[tauri::command]
 fn reveal(path: String) {
     let p = Path::new(&path);
@@ -524,18 +576,19 @@ fn open_url(url: String) {
     launch("xdg-open", &[&url]);
 }
 
+/// Returns true when the OS provides the blurred backdrop. When it returns false, the UI paints its own background.
 #[tauri::command]
-fn set_glass(window: WebviewWindow, dark: bool, mono: bool, glass: f32) -> bool {
-    apply_glass(&window, dark, mono, glass)
+fn set_glass(window: WebviewWindow, glass: f32) -> bool {
+    apply_glass(&window, glass)
 }
 
 #[allow(unused_variables)]
-fn apply_glass(window: &WebviewWindow, dark: bool, mono: bool, glass: f32) -> bool {
+fn apply_glass(window: &WebviewWindow, glass: f32) -> bool {
     #[cfg(windows)]
     {
         use window_vibrancy::{apply_acrylic, apply_blur, clear_acrylic};
         let a = (30.0 + glass.clamp(0.0, 1.0) * 150.0) as u8;
-        let (r, g, b) = if mono { (0, 0, 0) } else if dark { (14, 16, 24) } else { (240, 242, 248) };
+        let (r, g, b) = (0, 0, 0);
         let _ = clear_acrylic(window);
         return apply_acrylic(window, Some((r, g, b, a))).is_ok()
             || apply_blur(window, Some((r, g, b, a))).is_ok();
@@ -558,7 +611,7 @@ fn app_ready(window: WebviewWindow) {
 fn main() {
     let settings = Settings::load();
     let helpers: HashMap<&'static str, HelperInfo> =
-        [Helper::Ffmpeg, Helper::Deno].into_iter().map(|h| (h.name(), helper_snapshot(h))).collect();
+        [Helper::Ffmpeg, Helper::Deno].into_iter().map(|h| (h.name(), helper_snapshot(h, false, ""))).collect();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
@@ -590,14 +643,10 @@ fn main() {
         ])
         .setup(|app| {
             if let Some(w) = app.get_webview_window("main") {
-                let (dark, mono, glass) = {
-                    let st = app.state::<AppState>();
-                    let s = st.settings.lock().unwrap();
-                    (s.theme != "light", s.theme == "mono", s.glass)
-                };
-                apply_glass(&w, dark, mono, glass);
+                let glass = app.state::<AppState>().settings.lock().unwrap().glass;
+                apply_glass(&w, glass);
                 let _ = w.set_title(APP_NAME);
-                // never leave the user staring at nothing if the page is slow
+                // The page calls `app_ready` after its first paint. This timer shows the window anyway if the page never loads.
                 let w2 = w.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(Duration::from_millis(2500));

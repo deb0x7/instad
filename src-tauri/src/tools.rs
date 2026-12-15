@@ -1,6 +1,8 @@
 use crate::config::{bin_dir, home_dir};
 use crate::updater::{agent, download, swap_in};
-use crate::util::{binary_name, quiet, which};
+use crate::util::{binary_name, now_secs, quiet, which};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -26,14 +28,13 @@ impl Helper {
             Self::Deno => "deno",
         }
     }
-    /// Files we pull out of the archive.
     fn wanted(self) -> Vec<String> {
         match self {
             Self::Ffmpeg => vec![binary_name("ffmpeg"), binary_name("ffprobe")],
             Self::Deno => vec![binary_name("deno")],
         }
     }
-    /// The file whose presence means "installed".
+    /// Presence of this file means the helper is installed. ffprobe is not checked because it ships in the same archive as ffmpeg.
     fn main_bin(self) -> String {
         binary_name(self.name())
     }
@@ -51,7 +52,6 @@ enum Archive {
 
 struct Spec {
     url: String,
-    /// URL of a checksum file, and how to read it.
     sums: Option<(String, Sums)>,
     asset: String,
     archive: Archive,
@@ -59,9 +59,9 @@ struct Spec {
 
 #[derive(Debug, PartialEq)]
 enum Sums {
-    /// one file listing "<hash>  <name>" lines
+    /// One file lists the hash of every asset, one "<hash>  <name>" line each.
     List,
-    /// "<hash>" or "<hash>  <name>" for just this asset
+    /// The file belongs to one asset and holds only its hash, optionally followed by the name.
     Single,
 }
 
@@ -87,7 +87,8 @@ fn spec(h: Helper) -> Option<Spec> {
                 ("windows", "x86_64") => ("ffmpeg-master-latest-win64-gpl.zip", Archive::Zip),
                 ("linux", "x86_64") => ("ffmpeg-master-latest-linux64-gpl.tar.xz", Archive::TarXz),
                 ("linux", "aarch64") => ("ffmpeg-master-latest-linuxarm64-gpl.tar.xz", Archive::TarXz),
-                _ => return None, // macOS: no official static builds, use a system ffmpeg
+                // No official static macOS build exists, so macOS relies on a system ffmpeg.
+                _ => return None,
             };
             let dir = format!("{base}/yt-dlp/FFmpeg-Builds/releases/latest/download");
             Some(Spec {
@@ -104,9 +105,7 @@ pub fn supported(h: Helper) -> bool {
     spec(h).is_some()
 }
 
-// ---------------------------------------------------------------- discovery
-
-/// (found, where, "managed" | "system")
+/// Returns the path and whether the copy is "managed" (downloaded by Instad) or "system" (found on PATH).
 pub fn locate(h: Helper) -> Option<(PathBuf, &'static str)> {
     let managed = bin_dir().join(h.main_bin());
     if managed.is_file() {
@@ -124,10 +123,93 @@ pub fn locate(h: Helper) -> Option<(PathBuf, &'static str)> {
     None
 }
 
-// ---------------------------------------------------------------- install
+/// Saved beside the binaries so a later check can tell whether the published build differs from the installed one.
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+pub struct Meta {
+    /// SHA-256 of the installed archive. Empty when unknown.
+    pub sum: String,
+    pub installed_at: u64,
+    pub checked_at: u64,
+}
 
-/// First 64-digit hex word in `text`, lowercased. Checksum files come in
-/// several layouts ("hash  name", "name: hash", "SHA256 (name) = hash").
+fn meta_path() -> PathBuf {
+    bin_dir().join("tools.json")
+}
+
+fn load_meta() -> HashMap<String, Meta> {
+    fs::read_to_string(meta_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_meta(m: &HashMap<String, Meta>) {
+    if let Ok(t) = serde_json::to_string_pretty(m) {
+        let _ = fs::create_dir_all(bin_dir());
+        let _ = fs::write(meta_path(), t);
+    }
+}
+
+pub fn meta(h: Helper) -> Option<Meta> {
+    load_meta().get(h.name()).cloned()
+}
+
+fn update_meta(h: Helper, f: impl FnOnce(&mut Meta)) {
+    let mut all = load_meta();
+    f(all.entry(h.name().to_string()).or_default());
+    save_meta(&all);
+}
+
+pub fn touch_checked(h: Helper) {
+    update_meta(h, |m| m.checked_at = now_secs());
+}
+
+/// A copy installed before these records existed has none. Starting its clock now avoids an
+/// immediate large re-download.
+pub fn stamp_if_missing(h: Helper) {
+    if meta(h).is_none() {
+        update_meta(h, |m| {
+            m.installed_at = now_secs();
+            m.checked_at = now_secs();
+        });
+    }
+}
+
+/// Deno reports a version number. ffmpeg reports a build id, which is cut to 28 characters for display.
+pub fn version(h: Helper) -> Option<String> {
+    let path = locate(h)?.0;
+    let mut cmd = Command::new(path);
+    cmd.arg(if h == Helper::Ffmpeg { "-version" } else { "--version" });
+    let out = quiet(&mut cmd).output().ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let first = text.lines().next()?;
+    let mut words = first.split_whitespace();
+    match h {
+        Helper::Deno => words.nth(1).map(str::to_string),
+        Helper::Ffmpeg => words.nth(2).map(|w| w.chars().take(28).collect()),
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Latest {
+    Same,
+    Newer,
+    /// The publisher has no checksum for this asset, so the builds cannot be compared.
+    Unknown,
+}
+
+/// Compares the published checksum of the latest asset with the one stored at install time.
+/// A copy with no stored checksum counts as outdated.
+pub fn check(h: Helper) -> Result<Latest, String> {
+    let sp = spec(h).ok_or("No automatic download for this system")?;
+    let Some((url, how)) = &sp.sums else { return Ok(Latest::Unknown) };
+    let text = fetch_text(url).map_err(|e| format!("Could not reach GitHub: {e}"))?;
+    let Some(latest) = parse_hash(&text, &sp.asset, how) else { return Ok(Latest::Unknown) };
+    Ok(match meta(h) {
+        Some(m) if m.sum == latest => Latest::Same,
+        _ => Latest::Newer,
+    })
+}
+
+/// Checksum files use several layouts, for example "hash  name", "name: hash" and
+/// "SHA256 (name) = hash". This takes the first 64-digit hex word in the text.
 fn find_hex64(text: &str) -> Option<String> {
     text.split(|c: char| !c.is_ascii_hexdigit())
         .find(|w| w.len() == 64)
@@ -146,7 +228,7 @@ fn fetch_text(url: &str) -> Result<String, String> {
     r.body_mut().read_to_string().map_err(|e| e.to_string())
 }
 
-/// Extract wanted files (matched by file name only, so no path tricks) into `out`.
+/// Entries are matched by file name only and always written under `out`, so an archive cannot write outside it.
 fn extract(archive: &Path, kind: &Archive, wanted: &[String], out: &Path) -> Result<Vec<String>, String> {
     let mut found = Vec::new();
     let want = |name: &str| wanted.iter().any(|w| w.eq_ignore_ascii_case(name));
@@ -205,8 +287,7 @@ fn runs(path: &Path, arg: &str) -> bool {
     quiet(&mut cmd).output().map(|o| o.status.success()).unwrap_or(false)
 }
 
-/// Download, verify, unpack, test and install. Returns the folder holding the binaries.
-/// `log` gets plain-text notes (for the Activity tab).
+/// Returns the folder that holds the binaries. `log` receives notes for the Activity tab.
 pub fn install(h: Helper, progress: &dyn Fn(f64), log: &dyn Fn(String)) -> Result<PathBuf, String> {
     let sp = spec(h).ok_or_else(|| format!("No automatic {} download for this system. Install it yourself.", h.name()))?;
     let dir = bin_dir();
@@ -246,7 +327,7 @@ pub fn install(h: Helper, progress: &dyn Fn(f64), log: &dyn Fn(String)) -> Resul
         if !found.iter().any(|f| f.eq_ignore_ascii_case(&h.main_bin())) {
             return Err(format!("{} was not inside the download.", h.main_bin()));
         }
-        // test every file before touching what is installed
+        // Run each new binary before replacing anything, so a broken download never replaces a working install.
         for name in &found {
             let staged = dir.join(format!("{name}.download"));
             #[cfg(unix)]
@@ -262,6 +343,11 @@ pub fn install(h: Helper, progress: &dyn Fn(f64), log: &dyn Fn(String)) -> Resul
         for name in &found {
             swap_in(&dir.join(format!("{name}.download")), &dir.join(name))?;
         }
+        update_meta(h, |m| {
+            m.sum = got.clone();
+            m.installed_at = now_secs();
+            m.checked_at = now_secs();
+        });
         Ok(dir.clone())
     })();
 
@@ -285,7 +371,7 @@ mod tests {
         let list = format!("{a}  other.zip\n{b} *ffmpeg.zip\n");
         assert_eq!(parse_hash(&list, "ffmpeg.zip", &Sums::List), Some("b".repeat(64)));
         assert_eq!(parse_hash(&list, "nope.zip", &Sums::List), None);
-        // every layout seen in the wild
+        // Layouts a checksum file might use.
         for t in [
             format!("{b}  deno.zip\n"),
             format!("{b}\n"),
@@ -321,7 +407,30 @@ mod tests {
             assert!(runs(&p, if h == Helper::Ffmpeg { "-version" } else { "--version" }));
         }
         assert!(bin_dir().join(binary_name("ffprobe")).is_file());
-        // a second install swaps over existing files
         install(Helper::Deno, &|_| {}, &|_| {}).unwrap();
+    }
+
+    /// Run twice, once with STEP=1 and once with STEP=2, against a local server that mimics GitHub's
+    /// release URLs (set INSTAD_GH_BASE). Replace the served archive and checksum between the runs.
+    #[test]
+    #[ignore]
+    fn live_update_check() {
+        let step = std::env::var("STEP").unwrap_or_default();
+        let h = Helper::Deno;
+        match step.as_str() {
+            "1" => {
+                assert_eq!(check(h).unwrap(), Latest::Newer);
+                install(h, &|_| {}, &|_| {}).unwrap();
+                assert_eq!(check(h).unwrap(), Latest::Same);
+                assert_eq!(version(h).as_deref(), Some("9.9.9"));
+            }
+            "2" => {
+                assert_eq!(check(h).unwrap(), Latest::Newer);
+                install(h, &|_| {}, &|_| {}).unwrap();
+                assert_eq!(check(h).unwrap(), Latest::Same);
+                assert_eq!(version(h).as_deref(), Some("10.0.0"));
+            }
+            _ => panic!("set STEP"),
+        }
     }
 }

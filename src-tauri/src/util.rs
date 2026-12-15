@@ -1,7 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Find an executable on PATH.
 pub fn which(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let exts: &[&str] = if cfg!(windows) { &["exe", "cmd", "bat"] } else { &[""] };
@@ -19,7 +18,7 @@ pub fn which(name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Hide the console window that Windows would otherwise flash for child processes.
+/// Windows opens a console window for each child process of a GUI program unless CREATE_NO_WINDOW is set.
 pub fn quiet(cmd: &mut Command) -> &mut Command {
     #[cfg(windows)]
     {
@@ -33,7 +32,8 @@ pub fn binary_name(base: &str) -> String {
     if cfg!(windows) { format!("{base}.exe") } else { base.to_string() }
 }
 
-/// Kill a process and everything it spawned 
+/// The one-file Windows build of yt-dlp runs the real program as a child process, and yt-dlp starts
+/// ffmpeg. Killing only the first process would leave those children running.
 pub fn kill_tree(pid: u32) {
     if pid == 0 {
         return;
@@ -46,7 +46,7 @@ pub fn kill_tree(pid: u32) {
     }
     #[cfg(unix)]
     unsafe {
-        // Jobs are spawned as their own process group.
+        // `run_job` starts every job as the leader of its own process group, so a negative pid signals the whole group.
         libc::kill(-(pid as i32), libc::SIGKILL);
         libc::kill(pid as i32, libc::SIGKILL);
     }
@@ -67,6 +67,13 @@ pub fn fmt_eta(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     let (h, m, s) = (s / 3600, (s % 3600) / 60, s % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
+}
+
+pub fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 pub fn dir_of(p: &Path) -> PathBuf {

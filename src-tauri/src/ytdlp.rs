@@ -22,7 +22,8 @@ pub const PRESETS: &[&str] = &[
     "Audio only (original)",
 ];
 
-
+/// A resolution preset means "up to N p". Video is always paired with audio (`+ba`) because `bv*` alone
+/// can pick a video-only stream, and the final `/b` falls back to a combined stream.
 pub fn preset_args(preset: &str) -> Vec<String> {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     if let Some(h) = preset.strip_prefix("Video ").and_then(|r| r.strip_suffix('p')) {
@@ -48,7 +49,6 @@ pub struct DownloadConfig {
     pub write_thumbnail: bool,
 }
 
-/// Machine-specific inputs to the command line.
 #[derive(Default, Clone, Debug)]
 pub struct RunOpts {
     pub cookie_file: Option<PathBuf>,
@@ -103,8 +103,6 @@ pub fn build_args(cfg: &DownloadConfig, o: &RunOpts) -> Vec<String> {
     a
 }
 
-// cookies
-
 pub fn looks_like_netscape(text: &str) -> bool {
     let t = text.trim();
     if t.contains("Netscape HTTP Cookie File") {
@@ -116,7 +114,7 @@ pub fn looks_like_netscape(text: &str) -> bool {
         .any(|l| l.split('\t').count() >= 7)
 }
 
-/// A raw `Cookie:` header value.
+/// Returns the text as a `Cookie:` header value, or None when it is empty or a cookies.txt file.
 pub fn cookie_header(text: &str) -> Option<String> {
     let t = text.trim();
     if t.is_empty() || looks_like_netscape(t) {
@@ -129,8 +127,6 @@ pub fn cookie_header(text: &str) -> Option<String> {
     let joined = t.split_whitespace().collect::<Vec<_>>().join(" ");
     (!joined.is_empty()).then_some(joined)
 }
-
-// output parsing
 
 #[derive(Debug, PartialEq, Clone, Default)]
 pub struct Progress {
@@ -191,13 +187,12 @@ pub fn parse_line(line: &str) -> Line {
     Line::Other(line.to_string())
 }
 
-// tool discovery
-
 pub fn managed_ytdlp_path() -> PathBuf {
     bin_dir().join(binary_name("yt-dlp"))
 }
 
-/// Which yt-dlp to run, and where it came from.
+/// Order: INSTAD_YTDLP, the path from Settings, the copy Instad manages, then PATH.
+/// The second value is the source: "custom", "managed" or "system".
 pub fn resolve_ytdlp(s: &Settings) -> Option<(PathBuf, &'static str)> {
     if let Some(p) = std::env::var_os("INSTAD_YTDLP").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some((p, "custom"));
@@ -217,15 +212,13 @@ pub fn find_deno() -> Option<PathBuf> {
     crate::tools::locate(crate::tools::Helper::Deno).map(|(p, _)| p)
 }
 
-/// Directory holding ffmpeg, if found.
+/// Returns whether ffmpeg was found and the folder that holds it (ffprobe is expected in the same folder).
 pub fn find_ffmpeg() -> (bool, Option<PathBuf>) {
     match crate::tools::locate(crate::tools::Helper::Ffmpeg) {
         Some((p, _)) => (true, Some(dir_of(&p))),
         None => (false, None),
     }
 }
-
-// running
 
 #[derive(Serialize, Clone, Default, Debug)]
 pub struct JobUpdate {
@@ -307,6 +300,7 @@ pub fn run_job(
         last_status: String::new(),
     });
 
+    // yt-dlp writes progress to stdout or stderr depending on its flags, so both streams use the same handler.
     let handle = |line: &str| match parse_line(line) {
         Line::Progress(p) => {
             let status = if p.status == "finished" { "Processing" } else { "Downloading" };
@@ -487,6 +481,7 @@ mod tests {
         assert_eq!(parse_line("hello"), Line::Other("hello".into()));
     }
 
+    /// Run with a real yt-dlp: INSTAD_YTDLP=<path> INSTAD_TEST_URL=<direct video URL> cargo test -- --ignored --nocapture
     #[test]
     #[ignore]
     fn live_download() {

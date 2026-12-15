@@ -6,6 +6,7 @@
   const $$ = (s, r = document) => [...r.querySelectorAll(s)];
   const root = document.documentElement;
 
+  /** Strings become text nodes, so page content never reaches innerHTML. */
   const h = (tag, props = {}, ...kids) => {
     const el = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -21,45 +22,92 @@
   let tool = null;
   let info = {};
   const jobs = new Map();
+  // Job events can arrive before the add_download reply that gives the job its id.
   const early = new Map();
   const LOG_MAX = 3000;
 
-  // them
-  const mq = matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme() {
-    const t = S.theme === "system" ? (mq.matches ? "dark" : "light") : S.theme;
-    root.dataset.theme = t;
-    root.style.setProperty("--glass", S.glass);
-    return t;
+  // The WebView shows browser UI (context menu, reload and print shortcuts) that makes the app look like a web page. Text fields keep their menu for cut, copy and paste.
+  const editable = (el) =>
+    !!el?.closest?.(
+      'textarea, input:not([type="range"]):not([type="checkbox"]):not([type="button"])',
+    );
+  addEventListener(
+    "contextmenu",
+    (e) => {
+      if (!editable(e.target)) e.preventDefault();
+    },
+    true,
+  );
+  addEventListener(
+    "keydown",
+    (e) => {
+      const k = e.key.toLowerCase();
+      const mod = e.ctrlKey || e.metaKey;
+      const blocked =
+        k === "f5" ||
+        k === "f12" ||
+        k === "f7" ||
+        (mod &&
+          [
+            "r",
+            "p",
+            "s",
+            "u",
+            "f",
+            "g",
+            "j",
+            "o",
+            "d",
+            "+",
+            "-",
+            "=",
+            "0",
+          ].includes(k)) ||
+        (mod && e.shiftKey && ["i", "j", "c", "r", "p", "s"].includes(k)) ||
+        (e.altKey && (k === "arrowleft" || k === "arrowright" || k === "home"));
+      if (blocked) e.preventDefault();
+    },
+    true,
+  );
+  addEventListener(
+    "wheel",
+    (e) => {
+      if (e.ctrlKey) e.preventDefault();
+    },
+    { passive: false },
+  );
+  addEventListener("dragstart", (e) => e.preventDefault());
+  // A dropped file would otherwise replace the page with the file.
+  addEventListener("dragover", (e) => e.preventDefault());
+  addEventListener("drop", (e) => e.preventDefault());
+
+  // Glow width is 40 px at setting 1 and 340 px at setting 100, and the height is 3/4 of the width. Setting 0 hides the glow.
+  function applyGlow() {
+    const r = 40 + S.glow * 3;
+    root.style.setProperty("--glow-w", r + "px");
+    root.style.setProperty("--glow-h", r * 0.75 + "px");
+    root.style.setProperty("--glow-on", S.glow > 0 ? 1 : 0);
   }
   let glassTimer;
   function applyGlass() {
-    const t = applyTheme();
+    root.style.setProperty("--glass", S.glass);
     clearTimeout(glassTimer);
     glassTimer = setTimeout(async () => {
       if (!info.native_glass) return;
       try {
         root.classList.toggle(
           "native",
-          await invoke("set_glass", {
-            dark: t !== "light",
-            mono: t === "mono",
-            glass: S.glass,
-          }),
+          await invoke("set_glass", { glass: S.glass }),
         );
       } catch {}
     }, 120);
   }
-  mq.addEventListener(
-    "change",
-    () => S && S.theme === "system" && applyGlass(),
-  );
 
   let rafId = 0;
   document.addEventListener(
     "pointermove",
     (e) => {
-      if (rafId) return;
+      if (rafId || S?.glow === 0) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
         const g = e.target.closest?.(".glass");
@@ -93,7 +141,6 @@
     );
   }
 
-  //tabs
   function moveThumb(btn) {
     const th = $("#thumb");
     th.style.width = btn.offsetWidth + "px";
@@ -118,7 +165,6 @@
   });
   addEventListener("resize", () => moveThumb($("#tabs button.on")));
 
-  // buttomns
   const win = T.window.getCurrentWindow();
   $("#wMin").onclick = () => win.minimize();
   $("#wMax").onclick = () => win.toggleMaximize();
@@ -128,11 +174,8 @@
     invoke("open_url", { url: "https://github.com/deb0x7/instad" });
   };
   $("#cookieInfo").onclick = () =>
-    invoke("open_url", {
-      url: "https://github.com/deb0x7/instad#cookies",
-    });
+    invoke("open_url", { url: "https://github.com/deb0x7instad#cookies" });
 
-  // log
   const logEl = $("#log");
   function addLog(line) {
     const atEnd =
@@ -152,7 +195,6 @@
     } catch {}
   };
 
-  //queue
   const hue = (s) => {
     let x = 0;
     for (const c of s) x = (x * 31 + c.charCodeAt(0)) % 360;
@@ -371,7 +413,6 @@
       download_playlist: $("#playlist").checked,
       write_thumbnail: $("#thumb2").checked,
     };
-    // remember the choices
     Object.assign(S, {
       save_dir: config.save_dir,
       format_preset: config.format_preset,
@@ -401,6 +442,7 @@
   addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !scrim.hidden) closeSheet();
   });
+  // Pasting a link anywhere outside a text field opens the dialog with that link filled in.
   addEventListener("paste", (e) => {
     if (
       !scrim.hidden ||
@@ -422,9 +464,17 @@
       : tool.state === "error"
         ? "Not available"
         : "Checking…";
-    $("#ytMsg").textContent = [tool.message, tool.source && `(${tool.source})`]
-      .filter(Boolean)
-      .join(" ");
+    $("#ytMsg").textContent =
+      [
+        tool.message,
+        { system: "(from PATH)", custom: "(custom path)" }[tool.source],
+      ]
+        .filter(Boolean)
+        .join(" ") +
+      (tool.progress != null &&
+      (tool.state === "installing" || tool.state === "updating")
+        ? " " + Math.floor(tool.progress) + "%"
+        : "");
     $("#updBtn").disabled = busy;
     const bar = $("#updBar");
     bar.hidden = !(busy && tool.progress != null);
@@ -479,12 +529,11 @@
     syncBanners(list);
     renderHelpers();
   }
-  $("#updBtn").onclick = () => {
-    showTab("settings");
-    invoke("check_ytdlp_update");
-  };
+  $("#updBtn").onclick = () => invoke("check_ytdlp_update");
 
   const HELPER_LABEL = { ffmpeg: "ffmpeg", deno: "Deno" };
+
+  /** Rebuilding a banner on every progress event restarts its bar animation, so existing banners are updated in place and matched by key. */
   const bannerEls = new Map();
   function syncBanners(list) {
     const box = $("#banners");
@@ -534,32 +583,45 @@
     for (const [name, [n, m, bt, br]] of Object.entries(rows)) {
       const hp = (info.helpers || {})[name];
       if (!hp) continue;
-      const busy = hp.state === "installing";
+      const busy = hp.state === "installing" || hp.state === "checking";
+      const label = HELPER_LABEL[name];
       $(n).textContent =
-        {
-          ready: "Ready",
-          installing: "Downloading…",
-          missing: "Not installed",
-          error: "Failed",
-        }[hp.state] || hp.state;
+        hp.state === "ready"
+          ? hp.version
+            ? `${label} ${hp.version}`
+            : label
+          : hp.state === "installing"
+            ? "Downloading…"
+            : hp.state === "checking"
+              ? "Checking…"
+              : hp.state === "missing"
+                ? "Not installed"
+                : "Failed";
       $(m).textContent =
         hp.message +
-        (hp.state === "ready" && hp.source === "managed" ? "" : "");
+        (hp.state === "installing" && hp.progress != null
+          ? " " + Math.floor(hp.progress) + "%"
+          : "");
       const b2 = $(bt);
-      b2.hidden = !hp.can_install;
-      b2.disabled = busy;
-      b2.textContent = hp.state === "ready" ? "Re-download" : "Download";
+      const system = hp.state === "ready" && hp.source === "system";
+      b2.hidden = !hp.can_install && hp.state !== "ready";
+      b2.disabled = busy || system;
+      b2.title = system
+        ? "Instad does not update copies it did not download"
+        : "";
+      b2.textContent =
+        hp.state === "missing" || hp.state === "error"
+          ? "Download"
+          : "Check for updates";
       b2.onclick = () => invoke("install_helper", { name });
-      $(br).hidden = !(busy && hp.progress != null);
+      $(br).hidden = !(hp.state === "installing" && hp.progress != null);
       $(br).firstElementChild.style.width = (hp.progress || 0) + "%";
     }
   }
 
   function fillSettings() {
-    $$("#themeSeg button").forEach((b) =>
-      b.classList.toggle("on", b.dataset.v === S.theme),
-    );
     $("#glass").value = Math.round(S.glass * 100);
+    $("#glow").value = S.glow;
     $("#autoUpdate").checked = S.auto_update;
     $("#ytPath").value = S.ytdlp_path;
     $("#setDir").value = S.save_dir;
@@ -569,17 +631,14 @@
     $("#setSkip").checked = S.skip_existing;
     $("#aboutVer").textContent = "Instad " + info.version;
   }
-  $("#themeSeg").addEventListener("click", (e) => {
-    const b = e.target.closest("button");
-    if (!b) return;
-    S.theme = b.dataset.v;
-    $$("#themeSeg button").forEach((x) => x.classList.toggle("on", x === b));
-    applyGlass();
-    saveSoon();
-  });
   $("#glass").addEventListener("input", (e) => {
     S.glass = e.target.value / 100;
     applyGlass();
+    saveSoon();
+  });
+  $("#glow").addEventListener("input", (e) => {
+    S.glow = +e.target.value;
+    applyGlow();
     saveSoon();
   });
   const bind = (sel, key, ev = "input", get = (el) => el.value) =>
@@ -602,7 +661,6 @@
   $("#parUp").onclick = () => par(1);
   $("#cookies").addEventListener("input", saveCookiesSoon);
 
-  //boot
   async function boot() {
     const st = await invoke("get_state");
     S = st.settings;
@@ -614,7 +672,8 @@
       ...st.presets.map((p) => h("option", { value: p }, p)),
     );
     $("#cookies").value = st.cookies;
-    applyTheme();
+    applyGlass();
+    applyGlow();
     fillSettings();
     renderTool();
     showTab("downloads");
